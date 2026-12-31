@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:orientation="vertical" android:padding="20dp"
+    android:layout_width="match_parent" android:layout_height="match_parent">
+
+    <TextView android:id="@+id/status" android:paddingBottom="18dp"
+        android:text="1) overlay  2) Shizuku  3) iniciar"
+        android:layout_width="match_parent" android:layout_height="wrap_content" />
+
+    <Button android:id="@+id/overlay" android:text="1. Permiso overlay"
+        android:layout_width="match_parent" android:layout_height="wrap_content" />
+    <Button android:id="@+id/shizuku" android:text="2. Conceder Shizuku"
+        android:layout_width="match_parent" android:layout_height="wrap_content" />
+    <Button android:id="@+id/start" android:text="3. INICIAR"
+        android:layout_width="match_parent" android:layout_height="wrap_content" />
+    <Button android:id="@+id/stop" android:text="Detener"
+        android:layout_width="match_parent" android:layout_height="wrap_content" />
+</LinearLayout>
