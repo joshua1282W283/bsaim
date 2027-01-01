@@ -66,13 +66,13 @@ jobs:
           if [ -f gradlew ]; then chmod +x gradlew; G=./gradlew; else G=gradle; fi
 
           poner_linea() {
-            python3 - "$1" "$2" "$3" <<'PY'
-import sys
-p, n, new = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-L = open(p).read().split("\n")
-L[n-1] = new
-open(p, "w").write("\n".join(L))
-PY
+                      python3 - "$1" "$2" "$3" <<'PY'
+          import sys
+          p, n, new = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+          L = open(p).read().split("\n")
+          L[n-1] = new
+          open(p, "w").write("\n".join(L))
+          PY
           }
 
           autofix() {
@@ -109,19 +109,19 @@ PY
                 if ! grep -q 'fun shizukuNewProcess' "$f"; then
                   cat >> "$f" <<'KOT'
 
-private fun shizukuNewProcess(cmd: Array<String>, env: Array<String>?, dir: String?): Process {
-    val sig = arrayOf<Class<*>>(Array<String>::class.java, Array<String>::class.java, String::class.java)
-    for (name in listOf("rikka.shizuku.Shizuku", "rikka.shizuku.ShizukuRemoteProcess")) {
-        try {
-            val m = Class.forName(name).getDeclaredMethod("newProcess", *sig)
-            m.isAccessible = true
-            return m.invoke(null, cmd, env, dir) as Process
-        } catch (_: Throwable) {
-        }
-    }
-    throw IllegalStateException("Shizuku.newProcess no disponible")
-}
-KOT
+          private fun shizukuNewProcess(cmd: Array<String>, env: Array<String>?, dir: String?): Process {
+              val sig = arrayOf<Class<*>>(Array<String>::class.java, Array<String>::class.java, String::class.java)
+              for (name in listOf("rikka.shizuku.Shizuku", "rikka.shizuku.ShizukuRemoteProcess")) {
+                  try {
+                      val m = Class.forName(name).getDeclaredMethod("newProcess", *sig)
+                      m.isAccessible = true
+                      return m.invoke(null, cmd, env, dir) as Process
+                  } catch (_: Throwable) {
+                  }
+              }
+              throw IllegalStateException("Shizuku.newProcess no disponible")
+          }
+          KOT
                 fi
                 echo "AUTOFIX shizuku reflexion -> $f"
               done < <(grep -E "is private in 'rikka\.shizuku" "$log" || true)
