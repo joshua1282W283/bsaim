@@ -21,13 +21,30 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.9'
+          gradle-version: '8.13'
+
+      - name: Detectar versiones del proyecto
+        id: v
+        run: |
+          NDK=$(grep -rhoE 'ndkVersion[^0-9]*[0-9]+(\.[0-9]+){1,3}' --include=*.kts --include=*.gradle . 2>/dev/null | grep -oE '[0-9]+(\.[0-9]+){1,3}' | head -1)
+          SDK=$(grep -rhoE 'compileSdk(Version)?[^0-9]*[0-9]+' --include=*.kts --include=*.gradle . 2>/dev/null | grep -oE '[0-9]+$' | head -1)
+          echo "ndk=${NDK:-27.0.12077973}" >> "$GITHUB_OUTPUT"
+          echo "sdk=${SDK:-35}" >> "$GITHUB_OUTPUT"
+          echo "NDK: ${NDK:-27.0.12077973} | compileSdk: ${SDK:-35}"
 
       - name: SDK y NDK
         uses: android-actions/setup-android@v3
         with:
-          packages: 'platforms;android-35 build-tools;35.0.0 ndk;27.0.12077973 cmake;3.22.1'
+          packages: 'platforms;android-${{ steps.v.outputs.sdk }} build-tools;${{ steps.v.outputs.sdk }}.0.0 ndk;${{ steps.v.outputs.ndk }} cmake;3.22.1'
           log-accepted-android-sdk-licenses: false
+
+      - name: Paquetes de respaldo
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" > /dev/null || true
+
+      - name: Ajustar memoria de Gradle
+        run: |
+          mkdir -p ~/.gradle
+          printf 'org.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m\norg.gradle.parallel=false\n' >> ~/.gradle/gradle.properties
 
       - name: Verificar proyecto
         run: |
@@ -36,17 +53,36 @@ jobs:
           test -f app/build.gradle.kts || test -f app/build.gradle
 
       - name: Compilar
+        shell: bash
         run: |
-          if [ -f gradlew ]; then chmod +x gradlew; ./gradlew assembleDebug --no-daemon --stacktrace
-          else gradle assembleDebug --no-daemon --stacktrace; fi
+          set -o pipefail
+          if [ -f gradlew ]; then chmod +x gradlew; G=./gradlew; else G=gradle; fi
+          $G assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log
+
+      - name: Resumen del fallo
+        if: failure()
+        shell: bash
+        run: |
+          echo "===== CONFIGURACION ====="
+          grep -rnE "com.android.tools.build:gradle|compileSdk|ndkVersion|minSdk|targetSdk|cmake" --include=*.kts --include=*.gradle --include=*.toml --include=*.properties . || true
+          echo "===== ERRORES ====="
+          grep -nE "^e: |error:|Caused by:|FAILURE:|What went wrong|Execution failed|> Task .*FAILED|undefined reference|CMake Error" build.log | head -150 || true
 
       - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-log
+          path: build.log
+
+      - uses: actions/upload-artifact@v4
+        if: success()
         with:
           name: bsaim-apk-${{ github.run_number }}
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
       - name: Publicar APK
+        if: success()
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
