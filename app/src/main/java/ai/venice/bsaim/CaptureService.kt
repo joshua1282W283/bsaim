@@ -5,13 +5,18 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.media.Image
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
 import android.view.WindowManager
 import org.opencv.android.OpenCVLoader
@@ -42,6 +47,9 @@ class CaptureService : Service() {
     private val busy = AtomicBoolean(false)
     private lateinit var buf: ByteArray
 
+    private val capThread = HandlerThread("cap").apply { start() }
+    private val capHandler = Handler(capThread.looper)
+
     @Volatile private var espOn = true
     @Volatile private var aimOn = false
     @Volatile private var calibrating = false
@@ -49,7 +57,15 @@ class CaptureService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForeground(1, notification())
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                1, notification(),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            )
+        } else {
+            startForeground(1, notification())
+        }
+
         Cfg.load(this)
         OpenCVLoader.initLocal()
 
@@ -91,10 +107,17 @@ class CaptureService : Service() {
             return START_NOT_STICKY
         }
 
-        projection = mgr.getMediaProjection(code, data).also {
+        projection = mgr.getMediaProjection(code, data)?.also {
             it.registerCallback(object : MediaProjection.Callback() {
-                override fun onStop() { stopSelf() }
-            }, null)
+                override fun onStop() {
+                    stopSelf()
+                }
+            }, capHandler)
+        }
+
+        if (projection == null) {
+            stopSelf()
+            return START_NOT_STICKY
         }
 
         reader = ImageReader.newInstance(W, H, PixelFormat.RGBA_8888, 3).also { r ->
@@ -124,13 +147,14 @@ class CaptureService : Service() {
                         busy.set(false)
                     }
                 }
-            }, null)
+            }, capHandler)
         }
 
         display = projection!!.createVirtualDisplay(
             "bsaim", W, H, dm.densityDpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            reader!!.surface, null, null)
+            reader!!.surface, null, capHandler
+        )
 
         return START_STICKY
     }
@@ -142,14 +166,17 @@ class CaptureService : Service() {
         val v = CalibratorView(this)
         v.onDone = { closeCalibration() }
         calibrator = v
-        getSystemService(WindowManager::class.java).addView(v,
+        getSystemService(WindowManager::class.java).addView(
+            v,
             WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT))
+                PixelFormat.TRANSLUCENT
+            )
+        )
     }
 
     private fun closeCalibration() {
@@ -175,13 +202,18 @@ class CaptureService : Service() {
         NativeDetector.setUiRect(x, y, w, h)
     }
 
-    private fun toMat(img: android.media.Image): Mat {
+    private fun toMat(img: Image): Mat {
         val plane = img.planes[0]
+        val src = plane.buffer
+        val rowStride = plane.rowStride
         val mat = Mat(H, W, CvType.CV_8UC4)
+        val row = buf
         for (y in 0 until H) {
-            plane.buffer.position(y * plane.rowStride)
-            plane.buffer.get(buf, 0, W * 4)
-            mat.put(y, 0, buf)
+            val off = y * rowStride
+            if (off + W * 4 > src.limit()) break
+            src.position(off)
+            src.get(row, 0, W * 4)
+            mat.put(y, 0, row)
         }
         return mat
     }
@@ -189,7 +221,8 @@ class CaptureService : Service() {
     private fun notification(): Notification {
         getSystemService(NotificationManager::class.java)
             .createNotificationChannel(
-                NotificationChannel("cap", "BS Aim", NotificationManager.IMPORTANCE_LOW))
+                NotificationChannel("cap", "BS Aim", NotificationManager.IMPORTANCE_LOW)
+            )
         return Notification.Builder(this, "cap")
             .setContentTitle("BS Aim activo")
             .setSmallIcon(android.R.drawable.ic_menu_view)
@@ -207,6 +240,7 @@ class CaptureService : Service() {
         overlay?.hide()
         EvdevWriter.stop()
         worker.shutdown()
+        capThread.quitSafely()
         super.onDestroy()
     }
 }
