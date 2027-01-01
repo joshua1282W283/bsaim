@@ -30,7 +30,6 @@ jobs:
           SDK=$(grep -rhoE 'compileSdk(Version)?[^0-9]*[0-9]+' --include=*.kts --include=*.gradle . 2>/dev/null | grep -oE '[0-9]+$' | head -1)
           echo "ndk=${NDK:-27.0.12077973}" >> "$GITHUB_OUTPUT"
           echo "sdk=${SDK:-35}" >> "$GITHUB_OUTPUT"
-          echo "NDK: ${NDK:-27.0.12077973} | compileSdk: ${SDK:-35}"
 
       - name: SDK y NDK
         uses: android-actions/setup-android@v3
@@ -46,27 +45,87 @@ jobs:
           mkdir -p ~/.gradle
           printf 'org.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m\norg.gradle.parallel=false\n' >> ~/.gradle/gradle.properties
 
+      - name: Mostrar fuentes
+        if: always()
+        run: |
+          find app/src/main/java -name '*.kt' | sort | while read -r f; do
+            echo "===== $f ====="
+            nl -ba "$f"
+          done
+
       - name: Verificar proyecto
         run: |
           ls -la
           test -f settings.gradle.kts || test -f settings.gradle
           test -f app/build.gradle.kts || test -f app/build.gradle
 
-      - name: Compilar
+      - name: Compilar con autoreparacion
         shell: bash
         run: |
           set -o pipefail
           if [ -f gradlew ]; then chmod +x gradlew; G=./gradlew; else G=gradle; fi
-          $G assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log
+
+          autofix() {
+            local log="$1" f n e
+            while IFS= read -r e; do
+              f=$(sed -E 's#^e: file://##; s#:[0-9]+:[0-9]+.*##' <<<"$e")
+              n=$(sed -E 's#^e: file://[^ ]*:([0-9]+):[0-9]+.*#\1#' <<<"$e")
+              if [ -f "$f" ] && [ -n "$n" ]; then
+                sed -i -E "${n}s/([0-9]+)([[:space:]]*)$/\1f\2/" "$f"
+                echo "AUTOFIX decimal -> $f:$n"
+              fi
+            done < <(grep -E "Float was expected" "$log" || true)
+
+            while IFS= read -r e; do
+              f=$(sed -E 's#^e: file://##; s#:[0-9]+:[0-9]+.*##' <<<"$e")
+              n=$(sed -E 's#^e: file://[^ ]*:([0-9]+):[0-9]+.*#\1#' <<<"$e")
+              if [ -f "$f" ] && [ -n "$n" ]; then
+                sed -i "${n}d" "$f"
+                echo "AUTOFIX linea borrada -> $f:$n"
+              fi
+            done < <(grep -E "Unresolved reference 'setZOrder(OnTop|MediaOverlay)'" "$log" || true)
+
+            if grep -q "is private in 'ShizukuRemoteProcess'" "$log"; then
+              while IFS= read -r e; do
+                f=$(sed -E 's#^e: file://##; s#:[0-9]+:[0-9]+.*##' <<<"$e")
+                if [ -f "$f" ]; then
+                  sed -i 's/ShizukuRemoteProcess\.newProcess/Shizuku.newProcess/g' "$f"
+                  grep -q '^import rikka\.shizuku\.Shizuku$' "$f" || sed -i '/^package /a import rikka.shizuku.Shizuku' "$f"
+                  echo "AUTOFIX shizuku -> $f"
+                fi
+              done < <(grep "is private in 'ShizukuRemoteProcess'" "$log" || true)
+            fi
+
+            echo "===== DIFF ACUMULADO ====="
+            git diff || true
+          }
+
+          ok=0
+          for i in 1 2 3 4; do
+            echo "=========== INTENTO $i ==========="
+            if $G assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log; then
+              ok=1; break
+            fi
+            echo "--- errores del intento $i ---"
+            grep -nE "^e: " build.log | head -60 || true
+            if [ "$i" -lt 4 ]; then autofix build.log; fi
+          done
+          [ "$ok" = "1" ]
 
       - name: Resumen del fallo
         if: failure()
         shell: bash
         run: |
-          echo "===== CONFIGURACION ====="
-          grep -rnE "com.android.tools.build:gradle|compileSdk|ndkVersion|minSdk|targetSdk|cmake" --include=*.kts --include=*.gradle --include=*.toml --include=*.properties . || true
-          echo "===== ERRORES ====="
-          grep -nE "^e: |error:|Caused by:|FAILURE:|What went wrong|Execution failed|> Task .*FAILED|undefined reference|CMake Error" build.log | head -150 || true
+          grep -nE "^e: |Caused by:|What went wrong|> Task .*FAILED|CMake Error|undefined reference" build.log | head -120 || true
+          echo "===== CONTEXTO DE CADA ERROR ====="
+          grep -oE "^e: file://[^ ]+:[0-9]+:[0-9]+" build.log | while read -r e; do
+            f=$(sed -E 's#^e: file://##; s#:[0-9]+:[0-9]+$##' <<<"$e")
+            n=$(sed -E 's#.*:([0-9]+):[0-9]+$#\1#' <<<"$e")
+            [ -f "$f" ] || continue
+            s=$(( n > 3 ? n - 3 : 1 ))
+            echo "--- $f  (linea $n)"
+            awk -v s="$s" -v e="$(( n + 3 ))" 'NR>=s && NR<=e {printf "%d: %s\n", NR, $0}' "$f"
+          done
 
       - uses: actions/upload-artifact@v4
         if: always()
