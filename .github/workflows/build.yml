@@ -65,35 +65,66 @@ jobs:
           set -o pipefail
           if [ -f gradlew ]; then chmod +x gradlew; G=./gradlew; else G=gradle; fi
 
+          poner_linea() {
+            python3 - "$1" "$2" "$3" <<'PY'
+import sys
+p, n, new = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+L = open(p).read().split("\n")
+L[n-1] = new
+open(p, "w").write("\n".join(L))
+PY
+          }
+
           autofix() {
-            local log="$1" f n e
+            local log="$1" f n e line new
+
+            # 1) Int donde Kotlin exige Float -> poner decimal
             while IFS= read -r e; do
               f=$(sed -E 's#^e: file://##; s#:[0-9]+:[0-9]+.*##' <<<"$e")
               n=$(sed -E 's#^e: file://[^ ]*:([0-9]+):[0-9]+.*#\1#' <<<"$e")
-              if [ -f "$f" ] && [ -n "$n" ]; then
-                sed -i -E "${n}s/([0-9]+)([[:space:]]*)$/\1f\2/" "$f"
-                echo "AUTOFIX decimal -> $f:$n"
+              [ -f "$f" ] && [ -n "$n" ] || continue
+              line=$(sed -n "${n}p" "$f")
+              if [[ "$line" =~ ^(.*[^0-9A-Za-z_.])([0-9]+)([^0-9A-Za-z_]*)$ ]]; then
+                new="${BASH_REMATCH[1]}${BASH_REMATCH[2]}f${BASH_REMATCH[3]}"
+                poner_linea "$f" "$n" "$new"
+                echo "AUTOFIX decimal -> $f:$n  ==> $new"
               fi
             done < <(grep -E "Float was expected" "$log" || true)
 
+            # 2) metodos exclusivos de SurfaceView -> borrar la llamada
             while IFS= read -r e; do
               f=$(sed -E 's#^e: file://##; s#:[0-9]+:[0-9]+.*##' <<<"$e")
               n=$(sed -E 's#^e: file://[^ ]*:([0-9]+):[0-9]+.*#\1#' <<<"$e")
-              if [ -f "$f" ] && [ -n "$n" ]; then
-                sed -i "${n}d" "$f"
-                echo "AUTOFIX linea borrada -> $f:$n"
-              fi
+              [ -f "$f" ] && [ -n "$n" ] || continue
+              sed -i "${n}d" "$f"
+              echo "AUTOFIX linea borrada -> $f:$n"
             done < <(grep -E "Unresolved reference 'setZOrder(OnTop|MediaOverlay)'" "$log" || true)
 
-            if grep -q "is private in 'ShizukuRemoteProcess'" "$log"; then
+            # 3) Shizuku.newProcess privado -> invocar por reflexion
+            if grep -qE "is private in 'rikka\.shizuku" "$log"; then
               while IFS= read -r e; do
                 f=$(sed -E 's#^e: file://##; s#:[0-9]+:[0-9]+.*##' <<<"$e")
-                if [ -f "$f" ]; then
-                  sed -i 's/ShizukuRemoteProcess\.newProcess/Shizuku.newProcess/g' "$f"
-                  grep -q '^import rikka\.shizuku\.Shizuku$' "$f" || sed -i '/^package /a import rikka.shizuku.Shizuku' "$f"
-                  echo "AUTOFIX shizuku -> $f"
+                [ -f "$f" ] || continue
+                sed -i -E 's/\b(Shizuku|ShizukuRemoteProcess)\.newProcess\(/shizukuNewProcess(/g' "$f"
+                if ! grep -q 'fun shizukuNewProcess' "$f"; then
+                  cat >> "$f" <<'KOT'
+
+private fun shizukuNewProcess(cmd: Array<String>, env: Array<String>?, dir: String?): Process {
+    val sig = arrayOf<Class<*>>(Array<String>::class.java, Array<String>::class.java, String::class.java)
+    for (name in listOf("rikka.shizuku.Shizuku", "rikka.shizuku.ShizukuRemoteProcess")) {
+        try {
+            val m = Class.forName(name).getDeclaredMethod("newProcess", *sig)
+            m.isAccessible = true
+            return m.invoke(null, cmd, env, dir) as Process
+        } catch (_: Throwable) {
+        }
+    }
+    throw IllegalStateException("Shizuku.newProcess no disponible")
+}
+KOT
                 fi
-              done < <(grep "is private in 'ShizukuRemoteProcess'" "$log" || true)
+                echo "AUTOFIX shizuku reflexion -> $f"
+              done < <(grep -E "is private in 'rikka\.shizuku" "$log" || true)
             fi
 
             echo "===== DIFF ACUMULADO ====="
@@ -101,16 +132,27 @@ jobs:
           }
 
           ok=0
-          for i in 1 2 3 4; do
+          for i in 1 2 3 4 5 6; do
             echo "=========== INTENTO $i ==========="
             if $G assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log; then
               ok=1; break
             fi
             echo "--- errores del intento $i ---"
-            grep -nE "^e: " build.log | head -60 || true
-            if [ "$i" -lt 4 ]; then autofix build.log; fi
+            grep -nE "^e: " build.log | head -80 || true
+            if [ "$i" -lt 6 ]; then autofix build.log; fi
           done
           [ "$ok" = "1" ]
+
+      - name: Guardar parches en el repo
+        if: success()
+        run: |
+          git config user.name "autofix"
+          git config user.email "autofix@users.noreply.github.com"
+          git add app/
+          if ! git diff --cached --quiet; then
+            git commit -m "autofix: compilacion [skip ci]"
+            git push || true
+          fi
 
       - name: Resumen del fallo
         if: failure()
